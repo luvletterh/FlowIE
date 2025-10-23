@@ -449,6 +449,7 @@ class Reflow_ControlLDM(LatentDiffusion):
         learning_rate: float,
         preprocess_config,
         lora_rank,
+        control_scales=None,
         output='./',
         *args,
         **kwargs
@@ -460,7 +461,17 @@ class Reflow_ControlLDM(LatentDiffusion):
         self.sd_locked = sd_locked
         self.only_mid_control = only_mid_control
         self.learning_rate = learning_rate
-        self.control_scales = [1.0] * 13
+        num_control_scales = len(self.control_model.zero_convs) + 1
+        if control_scales is None:
+            decay = torch.linspace(1.0, 0.1, steps=num_control_scales).tolist()
+            self.control_scales = decay
+        else:
+            if isinstance(control_scales, (int, float)):
+                self.control_scales = [float(control_scales)] * num_control_scales
+            else:
+                self.control_scales = list(control_scales)
+            if len(self.control_scales) != num_control_scales:
+                raise ValueError("control_scales must provide {} values for the control pyramid".format(num_control_scales))
         self.criterion = nn.MSELoss(reduction='mean')
         self.output_path = output
      
@@ -478,8 +489,18 @@ class Reflow_ControlLDM(LatentDiffusion):
         
         frozen_module(self.cond_encoder)
         self.model.diffusion_model.requires_grad_(False)
+        if not self.sd_locked:
+            for module in itertools.chain(
+                self.model.diffusion_model.output_blocks,
+                [self.model.diffusion_model.out]
+            ):
+                for param in module.parameters():
+                    param.requires_grad_(True)
         self.unet_lora_params, self.train_names = inject_trainable_lora(self.model.diffusion_model,r=lora_rank)
         print(self.train_names)
+        self._flattened_lora_params = tuple(p for group in self.unet_lora_params for p in group)
+        for p in self._flattened_lora_params:
+            p.requires_grad_(True)
         
 
     def apply_condition_encoder(self, control):
@@ -583,10 +604,13 @@ class Reflow_ControlLDM(LatentDiffusion):
         
         
         lr = self.learning_rate
-        params =   list(self.control_model.parameters())
-        
-        opt = torch.optim.AdamW(itertools.chain(self.unet_lora_params,params), lr=lr)
-        #opt = torch.optim.AdamW(params, lr=lr)
+        params = list(self.control_model.parameters())
+        trainable = list(self._flattened_lora_params)
+        if not self.sd_locked:
+            trainable.extend(self.model.diffusion_model.output_blocks.parameters())
+            trainable.extend(self.model.diffusion_model.out.parameters())
+
+        opt = torch.optim.AdamW(itertools.chain(trainable, params), lr=lr)
         return opt
 
     @torch.no_grad()
@@ -873,6 +897,7 @@ class Dist_ControlLDM(LatentDiffusion):
         learning_rate: float,
         preprocess_config,
         lora_rank,
+        control_scales=None,
         *args,
         **kwargs
     ) -> "ControlLDM":
@@ -883,7 +908,17 @@ class Dist_ControlLDM(LatentDiffusion):
         self.sd_locked = sd_locked
         self.only_mid_control = only_mid_control
         self.learning_rate = learning_rate
-        self.control_scales = [1.0] * 13
+        num_control_scales = len(self.control_model.zero_convs) + 1
+        if control_scales is None:
+            decay = torch.linspace(1.0, 0.1, steps=num_control_scales).tolist()
+            self.control_scales = decay
+        else:
+            if isinstance(control_scales, (int, float)):
+                self.control_scales = [float(control_scales)] * num_control_scales
+            else:
+                self.control_scales = list(control_scales)
+            if len(self.control_scales) != num_control_scales:
+                raise ValueError("control_scales must provide {} values for the control pyramid".format(num_control_scales))
         self.criterion = nn.MSELoss(reduction='mean')
         
         #self.criterion_lpips = LPIPS(
@@ -904,8 +939,18 @@ class Dist_ControlLDM(LatentDiffusion):
         
         frozen_module(self.cond_encoder)
         self.model.diffusion_model.requires_grad_(False)
+        if not self.sd_locked:
+            for module in itertools.chain(
+                self.model.diffusion_model.output_blocks,
+                [self.model.diffusion_model.out]
+            ):
+                for param in module.parameters():
+                    param.requires_grad_(True)
         self.unet_lora_params, self.train_names = inject_trainable_lora(self.model.diffusion_model,r=lora_rank)
         print(self.train_names)
+        self._flattened_lora_params = tuple(p for group in self.unet_lora_params for p in group)
+        for p in self._flattened_lora_params:
+            p.requires_grad_(True)
         
 
     def apply_condition_encoder(self, control):
@@ -1009,15 +1054,13 @@ class Dist_ControlLDM(LatentDiffusion):
         
         
         lr = self.learning_rate
-        params =   list(self.control_model.parameters())
-        # if not self.sd_locked:
-        #len_output_blocks = len(self.model.diffusion_model.output_blocks)
-        #params += list(self.model.diffusion_model.output_blocks[len_output_blocks//2:].parameters())
-        #params += list(self.model.diffusion_model.out.parameters())
-        #   params += list(self.unet_lora_params)  
-        
-        opt = torch.optim.AdamW(itertools.chain(self.unet_lora_params,params), lr=lr)
-        # opt = torch.optim.AdamW(params, lr=lr)
+        params = list(self.control_model.parameters())
+        trainable = list(self._flattened_lora_params)
+        if not self.sd_locked:
+            trainable.extend(self.model.diffusion_model.output_blocks.parameters())
+            trainable.extend(self.model.diffusion_model.out.parameters())
+
+        opt = torch.optim.AdamW(itertools.chain(trainable, params), lr=lr)
         return opt
 
     @torch.no_grad()
